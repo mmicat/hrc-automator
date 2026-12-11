@@ -8,11 +8,11 @@ const db = require('./db');
 const app = express();
 
 // Initialize DB
-(async function initDB() {
+const dbInitialization = (async function initDB() {
     try {
         await db.query(`
             CREATE TABLE IF NOT EXISTS invoices (
-                invoice_no INT AUTO_INCREMENT PRIMARY KEY,
+                invoice_no SERIAL PRIMARY KEY,
                 job_no INT,
                 invoice_date DATE,
                 subtotal DECIMAL(10,2) DEFAULT 0,
@@ -21,15 +21,13 @@ const app = express();
             )
         `);
 
-        try {
-            await db.query("ALTER TABLE invoices ADD COLUMN subtotal DECIMAL(10,2) DEFAULT 0");
-            await db.query("ALTER TABLE invoices ADD COLUMN vat_applied BOOLEAN DEFAULT FALSE");
-            await db.query("ALTER TABLE invoices ADD COLUMN grand_total DECIMAL(10,2) DEFAULT 0");
-        } catch(e) {}
+        await db.query("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS subtotal DECIMAL(10,2) DEFAULT 0");
+        await db.query("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS vat_applied BOOLEAN DEFAULT FALSE");
+        await db.query("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS grand_total DECIMAL(10,2) DEFAULT 0");
 
         await db.query(`
             CREATE TABLE IF NOT EXISTS invoice_items (
-                id INT AUTO_INCREMENT PRIMARY KEY,
+                id SERIAL PRIMARY KEY,
                 invoice_no INT,
                 order_no INT,
                 description VARCHAR(255),
@@ -40,20 +38,10 @@ const app = express();
                 FOREIGN KEY (invoice_no) REFERENCES invoices(invoice_no) ON DELETE CASCADE
             )
         `);
-        const [rows] = await db.query("SELECT COUNT(*) AS count FROM invoices");
-        if (rows[0].count === 0) {
-            await db.query("ALTER TABLE invoices AUTO_INCREMENT = 3001"); 
-        }
-
-        // Fix AUTO_INCREMENT for Job Cards on startup
-        const [jcRows] = await db.query("SELECT MAX(job_no) as maxId FROM job_cards");
-        const nextJcId = jcRows[0].maxId ? parseInt(jcRows[0].maxId) + 1 : 1091;
-        await db.query(`ALTER TABLE job_cards AUTO_INCREMENT = ${nextJcId}`);
-
         // Accounting tables
         await db.query(`
             CREATE TABLE IF NOT EXISTS sales (
-                id INT AUTO_INCREMENT PRIMARY KEY,
+                id SERIAL PRIMARY KEY,
                 date DATE,
                 description VARCHAR(255),
                 aed DECIMAL(10,2),
@@ -63,7 +51,7 @@ const app = express();
         `);
         await db.query(`
             CREATE TABLE IF NOT EXISTS expenses (
-                id INT AUTO_INCREMENT PRIMARY KEY,
+                id SERIAL PRIMARY KEY,
                 date DATE,
                 category VARCHAR(100),
                 description VARCHAR(255),
@@ -75,6 +63,7 @@ const app = express();
 
     } catch(e) {
         console.error("DB Init Error:", e);
+        return e;
     }
 })();
 
@@ -102,6 +91,13 @@ app.use(session({
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use(async (req, res, next) => {
+    const initializationError = await dbInitialization;
+    if (initializationError) {
+        return next(initializationError);
+    }
+    return next();
+});
 
 const path = require('path');
 
@@ -189,7 +185,7 @@ app.post('/api/create-job-card', isAuthenticated, async (req, res) => {
             customerId = existingClients[0].customer_id;
         } else {
             const [newClient] = await db.query(
-                "INSERT INTO clients (full_name, phone_no) VALUES (?, ?)",
+                "INSERT INTO clients (full_name, phone_no) VALUES (?, ?) RETURNING customer_id",
                 [full_name, phone_no]
             );
             customerId = newClient.insertId;
@@ -208,7 +204,7 @@ app.post('/api/create-job-card', isAuthenticated, async (req, res) => {
         }
 
         const [dbResult] = await db.query(
-            "INSERT INTO job_cards (date_in, mileage, vin_no, customer_id) VALUES (?, ?, ?, ?)",
+            "INSERT INTO job_cards (date_in, mileage, vin_no, customer_id) VALUES (?, ?, ?, ?) RETURNING job_no",
             [finalDate, mileage, vin_no, customerId]
         );
 
@@ -244,7 +240,7 @@ app.post('/api/add-customer-record', isAuthenticated, async (req, res) => {
             // Optionally, we could update the client details, but for now we'll just use the ID.
         } else {
             const [newClient] = await db.query(
-                "INSERT INTO clients (full_name, phone_no) VALUES (?, ?)",
+                "INSERT INTO clients (full_name, phone_no) VALUES (?, ?) RETURNING customer_id",
                 [full_name, phone_no]
             );
             customerId = newClient.insertId;
@@ -328,10 +324,14 @@ app.delete('/api/delete-job-card/:job_no', isAuthenticated, async (req, res) => 
     try {
         await db.query("DELETE FROM job_cards WHERE job_no = ?", [req.params.job_no]);
         
-        // Push AUTO_INCREMENT back to the true highest number + 1
-        const [jcRows] = await db.query("SELECT MAX(job_no) as maxId FROM job_cards");
-        const nextJcId = jcRows[0].maxId ? parseInt(jcRows[0].maxId) + 1 : 1091;
-        await db.query(`ALTER TABLE job_cards AUTO_INCREMENT = ${nextJcId}`);
+        await db.query(`
+            SELECT setval(
+                pg_get_serial_sequence('job_cards', 'job_no'),
+                GREATEST(COALESCE(MAX(job_no), 1090), 1090),
+                true
+            )
+            FROM job_cards
+        `);
         
         res.json({ message: "Job card deleted successfully" });
     } catch (error) {
@@ -365,7 +365,7 @@ app.put('/api/update-job-card/:job_no', isAuthenticated, async (req, res) => {
             // strictly linking to them (or a completely new one)!
         } else {
             const [newClient] = await db.query(
-                "INSERT INTO clients (full_name, phone_no) VALUES (?, ?)",
+                "INSERT INTO clients (full_name, phone_no) VALUES (?, ?) RETURNING customer_id",
                 [full_name, phone_no]
             );
             customerId = newClient.insertId;
@@ -402,8 +402,8 @@ app.put('/api/update-job-card/:job_no', isAuthenticated, async (req, res) => {
 // Get next job number
 app.get('/api/next-job-no', isAuthenticated, async (req, res) => {
     try {
-        const [rows] = await db.query("SELECT MAX(job_no) as maxId FROM job_cards");
-        const nextId = rows[0].maxId ? parseInt(rows[0].maxId) + 1 : 1091;
+        const [rows] = await db.query("SELECT MAX(job_no) AS max_id FROM job_cards");
+        const nextId = rows[0].max_id ? parseInt(rows[0].max_id, 10) + 1 : 1091;
         res.json({ nextId });
     } catch (error) {
         console.error('Next job number error:', error);
@@ -435,8 +435,8 @@ app.get('/api/all-job-cards', isAuthenticated, async (req, res) => {
 // Get next invoice number
 app.get('/api/next-invoice-no', isAuthenticated, async (req, res) => {
     try {
-        const [rows] = await db.query("SELECT MAX(invoice_no) as maxId FROM invoices");
-        const nextId = rows[0].maxId ? parseInt(rows[0].maxId) + 1 : 3001;
+        const [rows] = await db.query("SELECT MAX(invoice_no) AS max_id FROM invoices");
+        const nextId = rows[0].max_id ? parseInt(rows[0].max_id, 10) + 1 : 3001;
         res.json({ nextId });
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -449,8 +449,8 @@ app.post('/api/create-invoice', isAuthenticated, async (req, res) => {
     try {
         const finalDate = invoice_date || new Date().toISOString().split('T')[0];
         const [dbResult] = await db.query(
-            "INSERT INTO invoices (job_no, invoice_date, subtotal, vat_applied, grand_total) VALUES (?, ?, ?, ?, ?)",
-            [job_no, finalDate, subtotal || 0, vat_applied ? 1 : 0, grand_total || 0]
+            "INSERT INTO invoices (job_no, invoice_date, subtotal, vat_applied, grand_total) VALUES (?, ?, ?, ?, ?) RETURNING invoice_no",
+            [job_no, finalDate, subtotal || 0, Boolean(vat_applied), grand_total || 0]
         );
         const invNo = dbResult.insertId;
 
@@ -509,7 +509,7 @@ app.put('/api/update-invoice/:invoice_no', isAuthenticated, async (req, res) => 
     try {
         await db.query(
             "UPDATE invoices SET subtotal = ?, vat_applied = ?, grand_total = ? WHERE invoice_no = ?",
-            [subtotal || 0, vat_applied ? 1 : 0, grand_total || 0, invNo]
+            [subtotal || 0, Boolean(vat_applied), grand_total || 0, invNo]
         );
 
         await db.query("DELETE FROM invoice_items WHERE invoice_no = ?", [invNo]);
@@ -575,11 +575,14 @@ app.get('/api/last-invoice', isAuthenticated, async (req, res) => {
 app.delete('/api/delete-invoice/:invoice_no', isAuthenticated, async (req, res) => {
     try {
         await db.query("DELETE FROM invoices WHERE invoice_no = ?", [req.params.invoice_no]);
-
-        // Reset AUTO_INCREMENT to match the true next invoice number
-        const [rows] = await db.query("SELECT MAX(invoice_no) as maxId FROM invoices");
-        const nextId = rows[0].maxId ? parseInt(rows[0].maxId) + 1 : 3001;
-        await db.query(`ALTER TABLE invoices AUTO_INCREMENT = ${nextId}`);
+        await db.query(`
+            SELECT setval(
+                pg_get_serial_sequence('invoices', 'invoice_no'),
+                GREATEST(COALESCE(MAX(invoice_no), 3000), 3000),
+                true
+            )
+            FROM invoices
+        `);
 
         res.json({ message: "Invoice deleted successfully" });
     } catch (error) {
@@ -860,7 +863,7 @@ app.post('/api/sales', isAuthenticated, async (req, res) => {
     try {
         const { date, description, aed, quantity, total } = req.body;
         const [result] = await db.query(
-            "INSERT INTO sales (date, description, aed, quantity, total) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO sales (date, description, aed, quantity, total) VALUES (?, ?, ?, ?, ?) RETURNING id",
             [date, description, aed, quantity || null, total]
         );
         res.json({ id: result.insertId });
@@ -891,7 +894,7 @@ app.post('/api/expenses', isAuthenticated, async (req, res) => {
     try {
         const { date, category, description, aed, quantity, total } = req.body;
         const [result] = await db.query(
-            "INSERT INTO expenses (date, category, description, aed, quantity, total) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO expenses (date, category, description, aed, quantity, total) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
             [date, category, description, aed, quantity || null, total]
         );
         res.json({ id: result.insertId });
@@ -914,7 +917,7 @@ app.delete('/api/expenses/:id', isAuthenticated, async (req, res) => {
 // Get distinct inventory dates
 app.get('/api/inventory/dates', isAuthenticated, async (req, res) => {
     try {
-        const [rows] = await db.query("SELECT DISTINCT DATE_FORMAT(date_checked, '%Y-%m-%d') AS date_checked FROM inventory_logs ORDER BY date_checked DESC");
+        const [rows] = await db.query("SELECT DISTINCT date_checked::text AS date_checked FROM inventory_logs ORDER BY date_checked DESC");
         res.json(rows);
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -924,7 +927,7 @@ app.get('/api/inventory/dates', isAuthenticated, async (req, res) => {
 // Get inventory log by date
 app.get('/api/inventory/log/:date', isAuthenticated, async (req, res) => {
     try {
-        const [rows] = await db.query("SELECT *, DATE_FORMAT(date_checked, '%Y-%m-%d') AS date_checked FROM inventory_logs WHERE date_checked = ?", [req.params.date]);
+        const [rows] = await db.query("SELECT * FROM inventory_logs WHERE date_checked = ?", [req.params.date]);
         res.json(rows);
     } catch (err) {
         res.status(500).json({ error: err.message });

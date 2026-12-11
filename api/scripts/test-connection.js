@@ -2,21 +2,26 @@ const db = require('../db');
 
 async function checkConnection() {
   try {
-    // This query asks the database for a list of all tables you just created
-    const [tables] = await db.query("SHOW TABLES");
+    const [tables] = await db.query(`
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+      ORDER BY table_name
+    `);
     
     console.log("--- 🟢 Connection Successful! ---");
-    console.log("I found these tables in hrc_automator:");
+    console.log("PostgreSQL tables:");
     
     tables.forEach(row => {
-      console.log(`- ${Object.values(row)[0]}`);
+      console.log(`- ${row.table_name}`);
     });
 
   } catch (error) {
     console.error("--- 🔴 Connection Failed! ---");
     console.error("Error details:", error.message);
+    process.exitCode = 1;
   } finally {
-    process.exit();
+    await db.end();
   }
 }
 

@@ -1,7 +1,7 @@
 # HRC Job Card Automator — System Documentation
 
 > **Version:** May 2026 (Updated: August 2026)  
-> **Stack:** ReactJS (Vite) · Tailwind CSS v4 · Lucide Icons · Node.js · Express · MySQL  
+> **Stack:** ReactJS (Vite) · Tailwind CSS v4 · Lucide Icons · Node.js · Express · PostgreSQL
 > **Hosted on:** Render (production) · can run locally via `npm start`
 
 ---
@@ -71,7 +71,7 @@ Located in the [api/](file:///d:/HRC-Automator/api) directory. It handles:
 - **Serving the static files** (serving the compiled React build from the root `public/` directory)
 
 ### Database
-A **MySQL** database (`hrc_automator`) stores all permanent records. It is hosted on a managed database provider.
+A **PostgreSQL** database (`defaultdb`) stores all permanent records. It is hosted on Aiven.
 
 ---
 
@@ -123,7 +123,7 @@ Each row is one service visit. Numbering starts at **1091** and increments autom
 
 | Column | Type | Description |
 |---|---|---|
-| `job_no` | INT (PK, AUTO_INCREMENT) | The job card number — actively corrected after deletions |
+| `job_no` | SERIAL (PK) | The job card number — starts at 1091 and is actively corrected after deletions |
 | `date_in` | DATE | Date the vehicle was brought in |
 | `mileage` | INT | Mileage recorded at check-in |
 | `vin_no` | VARCHAR (FK) | Links to `vehicles` |
@@ -136,7 +136,7 @@ Each row is one invoice, linked to a job card.
 
 | Column | Type | Description |
 |---|---|---|
-| `invoice_no` | INT (PK, AUTO_INCREMENT) | Invoice number — starts at 3001 |
+| `invoice_no` | SERIAL (PK) | Invoice number — starts at 3001 |
 | `job_no` | INT (FK) | The job card this invoice is for |
 | `invoice_date` | DATE | Date the invoice was issued |
 | `subtotal` | DECIMAL | Sum of all line items before VAT |
@@ -239,7 +239,7 @@ Historical log of accounting expense records.
 - Loyalty "Oil Card" records are attached to vehicle details within this view.
 
 ### 4.7 Delete Last Job Card (Dashboard)
-- Safe-deletes the highest `job_no` and resets the MySQL auto-increment counter to avoid number gaps.
+- Safe-deletes the highest `job_no` and resets the PostgreSQL sequence to avoid number gaps.
 
 ### 4.8 Invoices Engine & Accounting — History Views
 - **Invoices Engine:** Swaps view between active Job Cards history (to select and invoice cards) and Invoice records history (to audit totals).
@@ -296,7 +296,7 @@ All routes (except `/api/health` and `/api/login`) require an active authenticat
 | `GET` | `/api/job-card/:job_no` | Fetch a specific job card's full details |
 | `PUT` | `/api/update-job-card/:job_no` | Overwrite a job card's details |
 | `GET` | `/api/last-job-card` | Fetch the most recent job card (for safe-delete) |
-| `DELETE` | `/api/delete-job-card/:job_no` | Delete a job card and reset AUTO_INCREMENT |
+| `DELETE` | `/api/delete-job-card/:job_no` | Delete a job card and reset its PostgreSQL sequence |
 | `GET` | `/api/all-job-cards` | All job cards ordered newest first |
 | `GET` | `/api/next-invoice-no` | Get the next available invoice number |
 | `POST` | `/api/create-invoice` | Create a new invoice with line items |
@@ -304,7 +304,7 @@ All routes (except `/api/health` and `/api/login`) require an active authenticat
 | `PUT` | `/api/update-invoice/:invoice_no` | Overwrite invoice and replace all line items |
 | `GET` | `/api/all-invoices` | All invoices ordered newest first |
 | `GET` | `/api/last-invoice` | Fetch the most recent invoice (for safe-delete) |
-| `DELETE` | `/api/delete-invoice/:invoice_no` | Delete an invoice and reset AUTO_INCREMENT |
+| `DELETE` | `/api/delete-invoice/:invoice_no` | Delete an invoice and reset its PostgreSQL sequence |
 | `GET` | `/api/loyalty-cards` | Fetch all vehicles with an assigned oil card grouped by client |
 | `PUT` | `/api/loyalty-cards/:vin_no/increment` | Increment the loyalty visit count for a specific vehicle |
 | `PUT` | `/api/loyalty-cards/:vin_no/update-visits` | Manually overwrite the loyalty visit count |
@@ -378,15 +378,18 @@ All coordinates use pdf-lib's coordinate system where **(0, 0) is the bottom-lef
 The application requires a `.env` file in the root directory:
 
 ```env
-DB_HOST=        # MySQL host address
-DB_PORT=        # MySQL port (default: 3306)
-DB_USER=        # MySQL username
-DB_PASS=        # MySQL password
-DB_NAME=        # Database name (hrc_automator)
+PGHOST=         # PostgreSQL host address
+PGPORT=         # PostgreSQL port (default: 5432)
+PGUSER=         # PostgreSQL username
+PGPASSWORD=     # PostgreSQL password
+PGDATABASE=defaultdb
+PGSSL_CA=       # Optional Aiven CA certificate (PEM); TLS is enabled regardless
 SESSION_SECRET= # Secret string for session encryption
 NODE_ENV=       # Set to "production" on host deployment
 PORT=           # Port number (default: 3000)
 ```
+
+`PGSSL_CA` enables PostgreSQL server certificate verification when set to the Aiven CA certificate contents. Without it, connections still use TLS but skip certificate verification.
 
 ### Local Development
 

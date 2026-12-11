@@ -1,7 +1,7 @@
 {
   "name": "hrc-automator",
   "version": "1.0.0",
-  "description": "HRC Job Card Automator — Express REST API with Vanilla JS frontend and MySQL backend",
+  "description": "HRC Job Card Automator — Express REST API with React frontend and PostgreSQL backend",
   "engines": {
     "node": ">=18.0.0"
   },
@@ -20,7 +20,7 @@
     "dotenv": "^16.0.3",
     "express": "^4.22.1",
     "express-session": "^1.17.3",
-    "mysql2": "^3.2.0",
-    "pdf-lib": "^1.17.1"
+    "pdf-lib": "^1.17.1",
+    "pg": "^8.23.1"
   }
 }

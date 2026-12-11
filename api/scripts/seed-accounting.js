@@ -24,7 +24,7 @@ async function seed() {
         console.log("Creating tables...");
         await db.query(`
             CREATE TABLE IF NOT EXISTS sales (
-                id INT AUTO_INCREMENT PRIMARY KEY,
+                id SERIAL PRIMARY KEY,
                 date DATE,
                 description VARCHAR(255),
                 aed DECIMAL(10,2),
@@ -34,7 +34,7 @@ async function seed() {
         `);
         await db.query(`
             CREATE TABLE IF NOT EXISTS expenses (
-                id INT AUTO_INCREMENT PRIMARY KEY,
+                id SERIAL PRIMARY KEY,
                 date DATE,
                 category VARCHAR(100),
                 description VARCHAR(255),
